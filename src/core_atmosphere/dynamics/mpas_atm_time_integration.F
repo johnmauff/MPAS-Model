@@ -1081,11 +1081,11 @@ module atm_time_integration
       call mpas_pool_get_dimension(mesh, 'nCellsSolve', nCells_ptr)
       nCells = nCells_ptr
       call mpas_pool_get_array(diag, 'uReconstructX', uReconstructX)
-      !$acc enter data create(uReconstructX)
+      !$acc enter data copyin(uReconstructX)
       call mpas_pool_get_array(diag, 'uReconstructY', uReconstructY)
-      !$acc enter data create(uReconstructY)
+      !$acc enter data copyin(uReconstructY)
       call mpas_pool_get_array(diag, 'uReconstructZ', uReconstructZ)
-      !$acc enter data create(uReconstructZ)
+      !$acc enter data copyin(uReconstructZ)
       call mpas_pool_get_array(diag, 'uReconstructZonal', uReconstructZonal)
       !$acc enter data copyin(uReconstructZonal)
       call mpas_pool_get_array(diag, 'uReconstructMeridional', uReconstructMeridional)
@@ -5705,10 +5705,14 @@ module atm_time_integration
                wdtn(k,iCell) = flux
             end do
          end do
+         ! End the compute region here: the scalar update below reads wdtn(k+1,iCell), which
+         ! another vector lane wrote above, and OpenACC has no barrier between loops in a region.
+         !$acc end parallel
 
          !
          !  do the scalar update now that we have the fluxes
          !
+         !$acc parallel
          !$acc loop gang worker
          do iCell=cellSolveStart,cellSolveEnd
 
@@ -6315,6 +6319,9 @@ module atm_time_integration
       !$acc enter data copyin(ustm, hfx, qfx)
       !$acc enter data create(rayleigh_damp_coef)
       !$acc enter data create(eddy_visc_horz)
+      ! Only cells 1..nCells are computed below, but the dissipation kernels read the padding
+      ! cell nCells+1 through edges at the halo boundary: give it the host value.
+      !$acc update device(eddy_visc_horz(:,nCells+1))
       !$acc enter data create(eddy_visc_vert)
       !$acc enter data create(prandtl_3d_inv)
       MPAS_ACC_TIMER_STOP('atm_compute_dyn_tend_work [ACC_data_xfer]')
@@ -7280,7 +7287,9 @@ module atm_time_integration
                ke(k,iCell) = ke_fact * ke(k,iCell)
             end do
          end do
+         !$acc end parallel
 
+         !$acc parallel default(present)
 
          !$acc loop gang
          do iCell=cellStart,cellEnd
@@ -7528,7 +7537,7 @@ module atm_time_integration
       !$acc                           rho_base,theta_base)
 
       ! copyin the data that will be modified in this routine
-      !$acc enter data create(theta_m,ru,rw,rho_p,rtheta_base, &
+      !$acc enter data copyin(theta_m,ru,rw,rho_p,rtheta_base, &
       !$acc                   rtheta_p,exner,exner_base,pressure_p, &
       !$acc                   pressure_base)
       MPAS_ACC_TIMER_STOP('atm_init_coupled_diagnostics [ACC_data_xfer]')
