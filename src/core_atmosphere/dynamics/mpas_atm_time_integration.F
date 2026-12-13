@@ -118,8 +118,10 @@ module atm_time_integration
    ! else on the first call of mpas_atm_pre_dynamics, and stay there until
    ! mpas_atm_dynamics_state_off_device or mpas_atm_dynamics_finalize; host code that reads
    ! or writes them between dycore calls uses mpas_atm_dynamics_update_field or
-   ! mpas_atm_dynamics_state_update_host. The scratch_* and lbc_* work arrays are still
-   ! copied in and deleted on every call.
+   ! mpas_atm_dynamics_state_update_host. The work_* arrays are entered and deleted with
+   ! them but never updated: every call writes each element it reads before reading it,
+   ! and elements no kernel writes keep the values copied in once. The lbc_* arrays are
+   ! still copied in and deleted on every call.
    logical, private :: dyn_state_on_device = .false.
    integer, parameter, private :: ACC_ENTER_COPYIN = 1, ACC_UPDATE_SELF = 2, &
                                   ACC_UPDATE_DEVICE = 3, ACC_EXIT_DELETE = 4
@@ -171,19 +173,19 @@ module atm_time_integration
          1, 1, 1, 1, &
          1, 1, 1, 1, &
          1, 1, 1, 1 ]
-   character(len=16), dimension(17), parameter, private :: scratch_pool = [ character(len=16) :: &
+   character(len=16), dimension(17), parameter, private :: work_pool = [ character(len=16) :: &
          'diag', 'diag', 'diag', 'diag', &
          'diag', 'diag', 'diag', 'diag', &
          'diag', 'diag', 'diag', 'diag', &
          'diag', 'diag', 'diag', 'diag', &
          'diag' ]
-   character(len=24), dimension(17), parameter, private :: scratch_field = [ character(len=24) :: &
+   character(len=24), dimension(17), parameter, private :: work_field = [ character(len=24) :: &
          'ru_save', 'rw_save', 'rtheta_p_save', 'rho_p_save', &
          'rho_zz_old_split', 'cqw', 'pv_cell', 'gradPVn', &
          'gradPVt', 'alpha_tri', 'gamma_tri', 'a_tri', &
          'cofwr', 'cofwz', 'coftz', 'cofwt', &
          'cofrz' ]
-   integer, dimension(17), parameter, private :: scratch_tl = [ &
+   integer, dimension(17), parameter, private :: work_tl = [ &
          1, 1, 1, 1, &
          1, 1, 1, 1, &
          1, 1, 1, 1, &
@@ -1029,10 +1031,6 @@ module atm_time_integration
          dyn_state_on_device = .true.
       end if
 
-      ! Work arrays: copied in on every call, deleted in mpas_atm_post_dynamics.
-      do i = 1, size(scratch_field)
-         call acc_field(domain, trim(scratch_pool(i)), trim(scratch_field(i)), scratch_tl(i), ACC_ENTER_COPYIN)
-      end do
       if (config_apply_lbcs_ptr) then
          do i = 1, size(lbc_field)
             call acc_field(domain, trim(lbc_pool(i)), trim(lbc_field(i)), lbc_tl(i), ACC_ENTER_COPYIN)
@@ -1059,10 +1057,7 @@ module atm_time_integration
 
       MPAS_ACC_TIMER_START('atm_srk3 [ACC_data_xfer]')
 
-      ! The resident fields stay on the device; only the work arrays are deleted.
-      do i = 1, size(scratch_field)
-         call acc_field(domain, trim(scratch_pool(i)), trim(scratch_field(i)), scratch_tl(i), ACC_EXIT_DELETE)
-      end do
+      ! The resident fields and the work arrays stay on the device.
       if (config_apply_lbcs_ptr) then
          do i = 1, size(lbc_field)
             call acc_field(domain, trim(lbc_pool(i)), trim(lbc_field(i)), lbc_tl(i), ACC_EXIT_DELETE)
@@ -1219,6 +1214,12 @@ module atm_time_integration
       do i = 1, size(resident_field)
          call acc_field(domain, trim(resident_pool(i)), trim(resident_field(i)), resident_tl(i), action)
       end do
+      ! Work arrays: on and off the device with the resident fields, never updated.
+      if (action == ACC_ENTER_COPYIN .or. action == ACC_EXIT_DELETE) then
+         do i = 1, size(work_field)
+            call acc_field(domain, trim(work_pool(i)), trim(work_field(i)), work_tl(i), action)
+         end do
+      end if
 #ifdef MPAS_CAM_DYCORE
       do i = 1, size(cam_resident_field)
          call acc_field(domain, trim(cam_resident_pool(i)), trim(cam_resident_field(i)), 1, action)
