@@ -924,6 +924,7 @@ module atm_core
    !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
    
       use mpas_constants
+      use atm_time_integration, only : mpas_atm_dynamics_state_on_device
    
       implicit none
    
@@ -937,6 +938,8 @@ module atm_core
       real (kind=RKIND), dimension(:,:), pointer :: theta, rho, theta_m, rho_zz, zz
       real (kind=RKIND), dimension(:,:), pointer :: pressure_base, pressure_p, pressure
       real (kind=RKIND), dimension(:,:,:), pointer :: scalars
+      integer :: nCells_l, nVertLevels_l, index_qv_l
+      logical :: on_device
 
       call mpas_pool_get_dimension(mesh, 'nCells', nCells)
       call mpas_pool_get_dimension(mesh, 'nVertLevels', nVertLevels)
@@ -954,9 +957,17 @@ module atm_core
 
       call mpas_pool_get_array(mesh, 'zz', zz)
 
-      do iCell=1,nCells
-         do k=1,nVertLevels
-            theta(k,iCell) = theta_m(k,iCell) / (1._RKIND + rvord * scalars(index_qv,k,iCell))
+      ! CAM-SIMA GPU builds: the dynamics fields stay on the device between dycore
+      ! calls (mpas_atm_pre_dynamics), so compute there; on the host otherwise.
+      on_device = mpas_atm_dynamics_state_on_device()
+      nCells_l = nCells
+      nVertLevels_l = nVertLevels
+      index_qv_l = index_qv
+
+      !$acc parallel loop collapse(2) default(present) if(on_device)
+      do iCell=1,nCells_l
+         do k=1,nVertLevels_l
+            theta(k,iCell) = theta_m(k,iCell) / (1._RKIND + rvord * scalars(index_qv_l,k,iCell))
             rho(k,iCell) = rho_zz(k,iCell) * zz(k,iCell)
             pressure(k,iCell) = pressure_base(k,iCell) + pressure_p(k,iCell)
          end do

@@ -166,6 +166,27 @@ module mpas_atm_halos
          call mpas_dmpar_exch_group_add_field(domain, 'physics:cuten', 'rvcuten', timeLevel=1, haloLayers=(/1,2/))
 #endif
 
+#ifdef MPAS_CAM_DYCORE
+         !
+         ! Set up halo exchange groups used by the CAM-SIMA physics-dynamics coupling
+         !
+         call mpas_dmpar_exch_group_create(domain, 'cam:tend_uzonal,tend_umerid')
+         call mpas_dmpar_exch_group_add_field(domain, 'cam:tend_uzonal,tend_umerid', &
+                                             'tend_uzonal', timeLevel=1, haloLayers=(/1,2/))
+         call mpas_dmpar_exch_group_add_field(domain, 'cam:tend_uzonal,tend_umerid', &
+                                             'tend_umerid', timeLevel=1, haloLayers=(/1,2/))
+
+         call mpas_dmpar_exch_group_create(domain, 'cam:tend_ru_physics')
+         call mpas_dmpar_exch_group_add_field(domain, 'cam:tend_ru_physics', &
+                                             'tend_ru_physics', timeLevel=1, haloLayers=(/1,2,3/))
+
+         call mpas_dmpar_exch_group_create(domain, 'cam:tend_rho_physics,tend_rtheta_physics')
+         call mpas_dmpar_exch_group_add_field(domain, 'cam:tend_rho_physics,tend_rtheta_physics', &
+                                             'tend_rho_physics', timeLevel=1, haloLayers=(/1,2/))
+         call mpas_dmpar_exch_group_add_field(domain, 'cam:tend_rho_physics,tend_rtheta_physics', &
+                                             'tend_rtheta_physics', timeLevel=1, haloLayers=(/1,2/))
+#endif
+
          !
          ! Set routine to exchange a halo group
          !
@@ -299,6 +320,30 @@ module mpas_atm_halos
          call mpas_halo_exch_group_complete(domain, 'physics:cuten')
 #endif
 
+#ifdef MPAS_CAM_DYCORE
+         !
+         ! Set up halo exchange groups used by the CAM-SIMA physics-dynamics coupling
+         !
+         call mpas_halo_exch_group_create(domain, 'cam:tend_uzonal,tend_umerid')
+         call mpas_halo_exch_group_add_field(domain, 'cam:tend_uzonal,tend_umerid', &
+                                             'tend_uzonal', timeLevel=1, haloLayers=(/1,2/))
+         call mpas_halo_exch_group_add_field(domain, 'cam:tend_uzonal,tend_umerid', &
+                                             'tend_umerid', timeLevel=1, haloLayers=(/1,2/))
+         call mpas_halo_exch_group_complete(domain, 'cam:tend_uzonal,tend_umerid')
+
+         call mpas_halo_exch_group_create(domain, 'cam:tend_ru_physics')
+         call mpas_halo_exch_group_add_field(domain, 'cam:tend_ru_physics', &
+                                             'tend_ru_physics', timeLevel=1, haloLayers=(/1,2,3/))
+         call mpas_halo_exch_group_complete(domain, 'cam:tend_ru_physics')
+
+         call mpas_halo_exch_group_create(domain, 'cam:tend_rho_physics,tend_rtheta_physics')
+         call mpas_halo_exch_group_add_field(domain, 'cam:tend_rho_physics,tend_rtheta_physics', &
+                                             'tend_rho_physics', timeLevel=1, haloLayers=(/1,2/))
+         call mpas_halo_exch_group_add_field(domain, 'cam:tend_rho_physics,tend_rtheta_physics', &
+                                             'tend_rtheta_physics', timeLevel=1, haloLayers=(/1,2/))
+         call mpas_halo_exch_group_complete(domain, 'cam:tend_rho_physics,tend_rtheta_physics')
+#endif
+
          !
          ! Set routine to exchange a halo group
          !
@@ -386,6 +431,15 @@ module mpas_atm_halos
          call mpas_dmpar_exch_group_destroy(domain, 'physics:cuten')
 #endif
 
+#ifdef MPAS_CAM_DYCORE
+         !
+         ! Destroy halo exchange groups used by the CAM-SIMA physics-dynamics coupling
+         !
+         call mpas_dmpar_exch_group_destroy(domain, 'cam:tend_uzonal,tend_umerid')
+         call mpas_dmpar_exch_group_destroy(domain, 'cam:tend_ru_physics')
+         call mpas_dmpar_exch_group_destroy(domain, 'cam:tend_rho_physics,tend_rtheta_physics')
+#endif
+
       else if (trim(config_halo_exch_method) == 'mpas_halo') then
 
          !
@@ -420,6 +474,15 @@ module mpas_atm_halos
          !
          call mpas_halo_exch_group_destroy(domain, 'physics:blten')
          call mpas_halo_exch_group_destroy(domain, 'physics:cuten')
+#endif
+
+#ifdef MPAS_CAM_DYCORE
+         !
+         ! Destroy halo exchange groups used by the CAM-SIMA physics-dynamics coupling
+         !
+         call mpas_halo_exch_group_destroy(domain, 'cam:tend_uzonal,tend_umerid')
+         call mpas_halo_exch_group_destroy(domain, 'cam:tend_ru_physics')
+         call mpas_halo_exch_group_destroy(domain, 'cam:tend_rho_physics,tend_rtheta_physics')
 #endif
 
          call mpas_halo_finalize(domain)

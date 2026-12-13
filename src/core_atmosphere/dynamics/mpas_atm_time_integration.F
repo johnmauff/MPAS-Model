@@ -110,6 +110,116 @@ module atm_time_integration
    real (kind=RKIND), parameter, private :: seconds_per_day = 86400.0_RKIND
 
 
+
+#ifdef MPAS_OPENACC
+   ! Device residency of the dynamics fields across dycore calls (CAM-SIMA).
+   ! The resident_* fields (state, diagnostics and tendencies that mpas_atm_post_dynamics
+   ! used to copy out) are copied to the device by mpas_atm_dynamics_state_to_device, or
+   ! else on the first call of mpas_atm_pre_dynamics, and stay there until
+   ! mpas_atm_dynamics_state_off_device or mpas_atm_dynamics_finalize; host code that reads
+   ! or writes them between dycore calls uses mpas_atm_dynamics_update_field or
+   ! mpas_atm_dynamics_state_update_host. The scratch_* and lbc_* work arrays are still
+   ! copied in and deleted on every call.
+   logical, private :: dyn_state_on_device = .false.
+   integer, parameter, private :: ACC_ENTER_COPYIN = 1, ACC_UPDATE_SELF = 2, &
+                                  ACC_UPDATE_DEVICE = 3, ACC_EXIT_DELETE = 4
+   character(len=16), dimension(60), parameter, private :: resident_pool = [ character(len=16) :: &
+         'diag', 'diag', 'diag', 'diag', &
+         'diag', 'diag', 'diag', 'diag', &
+         'diag', 'diag', 'diag', 'diag', &
+         'diag', 'diag', 'diag', 'diag', &
+         'diag', 'diag', 'diag', 'diag', &
+         'diag', 'diag', 'diag', 'diag', &
+         'diag', 'diag', 'diag', 'diag', &
+         'diag', 'diag', 'diag', 'diag', &
+         'diag', 'diag', 'diag', 'diag', &
+         'diag', 'diag', 'state', 'state', &
+         'state', 'state', 'state', 'state', &
+         'state', 'state', 'state', 'state', &
+         'tend', 'tend', 'tend', 'tend', &
+         'tend', 'tend', 'tend', 'tend', &
+         'tend', 'tend', 'tend', 'tend_physics' ]
+   character(len=24), dimension(60), parameter, private :: resident_field = [ character(len=24) :: &
+         'ru', 'ru_p', 'rw', 'rw_p', &
+         'rtheta_p', 'exner', 'exner_base', 'rtheta_base', &
+         'rho_base', 'rho', 'theta', 'theta_base', &
+         'rho_p', 'rho_pp', 'cqu', 'pressure_p', &
+         'pressure_base', 'pressure', 'v', 'rtheta_pp', &
+         'rtheta_pp_old', 'kdiff', 'pv_edge', 'pv_vertex', &
+         'rho_edge', 'h_divergence', 'ke', 'vorticity', &
+         'divergence', 'ruAvg', 'ruAvg_split', 'wwAvg', &
+         'wwAvg_split', 'uReconstructX', 'uReconstructY', 'uReconstructZ', &
+         'uReconstructZonal', 'uReconstructMeridional', 'u', 'u', &
+         'w', 'w', 'theta_m', 'theta_m', &
+         'rho_zz', 'rho_zz', 'scalars', 'scalars', &
+         'u', 'rho_zz', 'theta_m', 'w', &
+         'rt_diabatic_tend', 'u_euler', 'theta_euler', 'w_euler', &
+         'w_pgf', 'w_buoy', 'scalars_tend', 'rthdynten' ]
+   integer, dimension(60), parameter, private :: resident_tl = [ &
+         1, 1, 1, 1, &
+         1, 1, 1, 1, &
+         1, 1, 1, 1, &
+         1, 1, 1, 1, &
+         1, 1, 1, 1, &
+         1, 1, 1, 1, &
+         1, 1, 1, 1, &
+         1, 1, 1, 1, &
+         1, 1, 1, 1, &
+         1, 1, 1, 2, &
+         1, 2, 1, 2, &
+         1, 2, 1, 2, &
+         1, 1, 1, 1, &
+         1, 1, 1, 1, &
+         1, 1, 1, 1 ]
+   character(len=16), dimension(17), parameter, private :: scratch_pool = [ character(len=16) :: &
+         'diag', 'diag', 'diag', 'diag', &
+         'diag', 'diag', 'diag', 'diag', &
+         'diag', 'diag', 'diag', 'diag', &
+         'diag', 'diag', 'diag', 'diag', &
+         'diag' ]
+   character(len=24), dimension(17), parameter, private :: scratch_field = [ character(len=24) :: &
+         'ru_save', 'rw_save', 'rtheta_p_save', 'rho_p_save', &
+         'rho_zz_old_split', 'cqw', 'pv_cell', 'gradPVn', &
+         'gradPVt', 'alpha_tri', 'gamma_tri', 'a_tri', &
+         'cofwr', 'cofwz', 'coftz', 'cofwt', &
+         'cofrz' ]
+   integer, dimension(17), parameter, private :: scratch_tl = [ &
+         1, 1, 1, 1, &
+         1, 1, 1, 1, &
+         1, 1, 1, 1, &
+         1, 1, 1, 1, &
+         1 ]
+   character(len=16), dimension(18), parameter, private :: lbc_pool = [ character(len=16) :: &
+         'lbc', 'lbc', 'lbc', 'lbc', &
+         'lbc', 'lbc', 'lbc', 'lbc', &
+         'lbc', 'lbc', 'lbc', 'lbc', &
+         'lbc', 'lbc', 'lbc', 'lbc', &
+         'lbc', 'lbc' ]
+   character(len=24), dimension(18), parameter, private :: lbc_field = [ character(len=24) :: &
+         'lbc_u', 'lbc_w', 'lbc_ru', 'lbc_rho_edge', &
+         'lbc_theta', 'lbc_rtheta_m', 'lbc_rho_zz', 'lbc_rho', &
+         'lbc_scalars', 'lbc_u', 'lbc_ru', 'lbc_rho_edge', &
+         'lbc_w', 'lbc_theta', 'lbc_rtheta_m', 'lbc_rho_zz', &
+         'lbc_rho', 'lbc_scalars' ]
+   integer, dimension(18), parameter, private :: lbc_tl = [ &
+         2, 2, 2, 2, &
+         2, 2, 2, 2, &
+         2, 1, 1, 1, &
+         1, 1, 1, 1, &
+         1, 1 ]
+#ifdef MPAS_CAM_DYCORE
+   ! CAM-SIMA's physics-dynamics coupling runs on the device: the physics tendencies it
+   ! writes and the mesh fields it reads (beyond those of mpas_atm_dynamics_init) are
+   ! resident with the fields above.
+   character(len=16), dimension(8), parameter, private :: cam_resident_pool = [ character(len=16) :: &
+         'tend_physics', 'tend_physics', 'tend_physics', 'tend_physics', &
+         'tend_physics', 'mesh', 'mesh', 'mesh' ]
+   character(len=24), dimension(8), parameter, private :: cam_resident_field = [ character(len=24) :: &
+         'tend_ru_physics', 'tend_rtheta_physics', 'tend_rho_physics', 'tend_uzonal', &
+         'tend_umerid', 'east', 'north', 'edgeNormalVectors' ]
+#endif
+#endif
+
    contains
 
 
@@ -904,280 +1014,30 @@ module atm_time_integration
 
       type (domain_type), intent(inout) :: domain
 
-
 #ifdef MPAS_OPENACC
-      type (mpas_pool_type), pointer :: mesh
-      type (mpas_pool_type), pointer :: state
-      type (mpas_pool_type), pointer :: diag
-      type (mpas_pool_type), pointer :: tend
-      type (mpas_pool_type), pointer :: tend_physics
-      type (mpas_pool_type), pointer :: lbc
-
       logical, pointer :: config_apply_lbcs_ptr
-      logical :: config_apply_lbcs
-
-      real (kind=RKIND), dimension(:,:), pointer :: ru, ru_p
-      real (kind=RKIND), dimension(:,:), pointer :: ru_save
-      real (kind=RKIND), dimension(:,:), pointer :: rw, rw_p
-      real (kind=RKIND), dimension(:,:), pointer :: rw_save
-      real (kind=RKIND), dimension(:,:), pointer :: rtheta_p
-      real (kind=RKIND), dimension(:,:), pointer :: exner, exner_base
-      real (kind=RKIND), dimension(:,:), pointer :: rtheta_base, rho_base
-      real (kind=RKIND), dimension(:,:), pointer :: rtheta_p_save
-      real (kind=RKIND), dimension(:,:), pointer :: rho_p, rho_pp, rho, theta, theta_base
-      real (kind=RKIND), dimension(:,:), pointer :: rho_p_save
-      real (kind=RKIND), dimension(:,:), pointer :: rho_zz_old_split
-      real (kind=RKIND), dimension(:,:), pointer :: cqw, rtheta_pp_old, rtheta_pp
-      real (kind=RKIND), dimension(:,:), pointer :: cqu, pressure_base, pressure_p, pressure, v
-      real (kind=RKIND), dimension(:,:), pointer :: kdiff, pv_edge, pv_vertex, pv_cell, rho_edge, h_divergence, ke
-      real (kind=RKIND), dimension(:,:), pointer :: cofwr, cofwz, coftz, cofwt, a_tri, alpha_tri, gamma_tri
-      real (kind=RKIND), dimension(:), pointer :: cofrz
-      real (kind=RKIND), dimension(:,:), pointer :: gradPVn, gradPVt
-
-
-      real (kind=RKIND), dimension(:,:), pointer :: u_1, u_2
-      real (kind=RKIND), dimension(:,:), pointer :: w_1, w_2
-      real (kind=RKIND), dimension(:,:), pointer :: theta_m_1, theta_m_2
-      real (kind=RKIND), dimension(:,:), pointer :: rho_zz_1, rho_zz_2
-      real (kind=RKIND), dimension(:,:,:), pointer :: scalars_1, scalars_2
-      real (kind=RKIND), dimension(:,:), pointer :: ruAvg, wwAvg, ruAvg_split, wwAvg_split
-
-      integer, pointer :: nCells_ptr
-      integer :: nCells
-      real (kind=RKIND), dimension(:,:), pointer :: uReconstructZonal, uReconstructMeridional, uReconstructX, uReconstructY, uReconstructZ
-
-      real (kind=RKIND), dimension(:,:), pointer :: tend_ru, tend_rt, tend_rho, tend_rw, rt_diabatic_tend
-      real (kind=RKIND), dimension(:,:), pointer :: tend_u_euler, tend_w_euler, tend_theta_euler
-      real(kind=RKIND), dimension(:,:), pointer :: tend_w_pgf, tend_w_buoy
-      real(kind=RKIND), dimension(:,:,:), pointer :: scalar_tend_save
-
-      real (kind=RKIND), dimension(:,:), pointer :: rthdynten, divergence, vorticity
-
-      real (kind=RKIND), dimension(:,:), pointer :: lbc_u, lbc_w, lbc_ru, lbc_rho_edge, lbc_rho, lbc_rtheta_m, lbc_rho_zz, lbc_theta
-      real (kind=RKIND), dimension(:,:), pointer :: lbc_tend_u, lbc_tend_w, lbc_tend_ru, lbc_tend_rho_edge, lbc_tend_rho
-      real (kind=RKIND), dimension(:,:), pointer :: lbc_tend_rtheta_m, lbc_tend_rho_zz, lbc_tend_theta
-
-      real (kind=RKIND), dimension(:,:,:), pointer :: lbc_scalars, lbc_tend_scalars
-
-      nullify(mesh)
-      nullify(state)
-      nullify(diag)
-      nullify(tend)
-      nullify(tend_physics)
-      nullify(lbc)
-      call mpas_pool_get_subpool(domain % blocklist % structs, 'mesh', mesh)
-      call mpas_pool_get_subpool(domain % blocklist % structs, 'state', state)
-      call mpas_pool_get_subpool(domain % blocklist % structs, 'diag', diag)
-      call mpas_pool_get_subpool(domain % blocklist % structs, 'tend', tend)
-      call mpas_pool_get_subpool(domain % blocklist % structs, 'tend_physics', tend_physics)
-      call mpas_pool_get_subpool(domain % blocklist % structs, 'lbc', lbc)
+      integer :: i
 
       call mpas_pool_get_config(domain % blocklist % configs, 'config_apply_lbcs', config_apply_lbcs_ptr)
-      config_apply_lbcs = config_apply_lbcs_ptr
 
       MPAS_ACC_TIMER_START('atm_srk3 [ACC_data_xfer]')
-      call mpas_pool_get_array(diag, 'ru', ru)
-      !$acc enter data copyin(ru) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'ru_p', ru_p)
-      !$acc enter data copyin(ru_p)
-      call mpas_pool_get_array(diag, 'ru_save', ru_save)
-      !$acc enter data copyin(ru_save)
-      call mpas_pool_get_array(diag, 'rw', rw)
-      !$acc enter data copyin(rw) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'rw_p', rw_p)
-      !$acc enter data copyin(rw_p)
-      call mpas_pool_get_array(diag, 'rw_save', rw_save)
-      !$acc enter data copyin(rw_save)
-      call mpas_pool_get_array(diag, 'rtheta_p', rtheta_p)
-      !$acc enter data copyin(rtheta_p) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'rtheta_p_save', rtheta_p_save)
-      !$acc enter data copyin(rtheta_p_save)
-      call mpas_pool_get_array(diag, 'exner', exner)
-      !$acc enter data copyin(exner) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'exner_base', exner_base)
-      !$acc enter data copyin(exner_base) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'rtheta_base', rtheta_base)
-      !$acc enter data copyin(rtheta_base) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'rho_base', rho_base)
-      !$acc enter data copyin(rho_base)
-      call mpas_pool_get_array(diag, 'rho', rho)
-      !$acc enter data copyin(rho)
-      call mpas_pool_get_array(diag, 'theta', theta)
-      !$acc enter data copyin(theta)
-      call mpas_pool_get_array(diag, 'theta_base', theta_base)
-      !$acc enter data copyin(theta_base)
-      call mpas_pool_get_array(diag, 'rho_p', rho_p)
-      !$acc enter data copyin(rho_p) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'rho_p_save', rho_p_save)
-      !$acc enter data copyin(rho_p_save)
-      call mpas_pool_get_array(diag, 'rho_pp', rho_pp)
-      !$acc enter data copyin(rho_pp)
-      call mpas_pool_get_array(diag, 'rho_zz_old_split', rho_zz_old_split)
-      !$acc enter data copyin(rho_zz_old_split)
-      call mpas_pool_get_array(diag, 'cqw', cqw)
-      !$acc enter data copyin(cqw)
-      call mpas_pool_get_array(diag, 'cqu', cqu)
-      !$acc enter data copyin(cqu)
-      call mpas_pool_get_array(diag, 'pressure_p', pressure_p)
-      !$acc enter data copyin(pressure_p) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'pressure_base', pressure_base)
-      !$acc enter data copyin(pressure_base) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'pressure', pressure)
-      !$acc enter data copyin(pressure)
-      call mpas_pool_get_array(diag, 'v', v)
-      !$acc enter data copyin(v) ! use values from atm_compute_solve_diagnostics
-      call mpas_pool_get_array(diag, 'rtheta_pp', rtheta_pp)
-      !$acc enter data copyin(rtheta_pp)
-      call mpas_pool_get_array(diag, 'rtheta_pp_old', rtheta_pp_old)
-      !$acc enter data copyin(rtheta_pp_old)
-      call mpas_pool_get_array(diag, 'kdiff', kdiff)
-      !$acc enter data copyin(kdiff)
-      call mpas_pool_get_array(diag, 'pv_edge', pv_edge)
-      !$acc enter data copyin(pv_edge) ! use values from atm_compute_solve_diagnostics
-      call mpas_pool_get_array(diag, 'pv_vertex', pv_vertex)
-      !$acc enter data copyin(pv_vertex)
-      call mpas_pool_get_array(diag, 'pv_cell', pv_cell)
-      !$acc enter data copyin(pv_cell)
-      call mpas_pool_get_array(diag, 'rho_edge', rho_edge)
-      !$acc enter data copyin(rho_edge) ! use values from atm_compute_solve_diagnostics
-      call mpas_pool_get_array(diag, 'h_divergence', h_divergence)
-      !$acc enter data copyin(h_divergence)
-      call mpas_pool_get_array(diag, 'ke', ke)
-      !$acc enter data copyin(ke) ! use values from atm_compute_solve_diagnostics
-      call mpas_pool_get_array(diag, 'gradPVn', gradPVn)
-      !$acc enter data copyin(gradPVn)
-      call mpas_pool_get_array(diag, 'gradPVt', gradPVt)
-      !$acc enter data copyin(gradPVt)
 
-      call mpas_pool_get_array(diag, 'alpha_tri', alpha_tri)
-      !$acc enter data copyin(alpha_tri)
-      call mpas_pool_get_array(diag, 'gamma_tri', gamma_tri)
-      !$acc enter data copyin(gamma_tri)
-      call mpas_pool_get_array(diag, 'a_tri', a_tri)
-      !$acc enter data copyin(a_tri)
-      call mpas_pool_get_array(diag, 'cofwr', cofwr)
-      !$acc enter data copyin(cofwr)
-      call mpas_pool_get_array(diag, 'cofwz', cofwz)
-      !$acc enter data copyin(cofwz)
-      call mpas_pool_get_array(diag, 'coftz', coftz)
-      !$acc enter data copyin(coftz)
-      call mpas_pool_get_array(diag, 'cofwt', cofwt)
-      !$acc enter data copyin(cofwt)
-      call mpas_pool_get_array(diag, 'cofrz', cofrz)
-      !$acc enter data copyin(cofrz)
-      call mpas_pool_get_array(diag, 'vorticity', vorticity)
-      !$acc enter data copyin(vorticity)
-      call mpas_pool_get_array(diag, 'divergence', divergence)
-      !$acc enter data copyin(divergence)
-      call mpas_pool_get_array(diag, 'ruAvg', ruAvg)
-      !$acc enter data copyin(ruAvg)
-      call mpas_pool_get_array(diag, 'ruAvg_split', ruAvg_split)
-      !$acc enter data copyin(ruAvg_split)
-      call mpas_pool_get_array(diag, 'wwAvg', wwAvg)
-      !$acc enter data copyin(wwAvg)
-      call mpas_pool_get_array(diag, 'wwAvg_split', wwAvg_split)
-      !$acc enter data copyin(wwAvg_split)
-
-      call mpas_pool_get_dimension(mesh, 'nCellsSolve', nCells_ptr)
-      nCells = nCells_ptr
-      call mpas_pool_get_array(diag, 'uReconstructX', uReconstructX)
-      !$acc enter data copyin(uReconstructX)
-      call mpas_pool_get_array(diag, 'uReconstructY', uReconstructY)
-      !$acc enter data copyin(uReconstructY)
-      call mpas_pool_get_array(diag, 'uReconstructZ', uReconstructZ)
-      !$acc enter data copyin(uReconstructZ)
-      call mpas_pool_get_array(diag, 'uReconstructZonal', uReconstructZonal)
-      !$acc enter data copyin(uReconstructZonal)
-      call mpas_pool_get_array(diag, 'uReconstructMeridional', uReconstructMeridional)
-      !$acc enter data copyin(uReconstructMeridional)
-
-      call mpas_pool_get_array(state, 'u', u_1, 1)
-      !$acc enter data copyin(u_1)
-      call mpas_pool_get_array(state, 'u', u_2, 2)
-      !$acc enter data copyin(u_2)
-      call mpas_pool_get_array(state, 'w', w_1, 1)
-      !$acc enter data copyin(w_1)
-      call mpas_pool_get_array(state, 'w', w_2, 2)
-      !$acc enter data copyin(w_2)
-      call mpas_pool_get_array(state, 'theta_m', theta_m_1, 1)
-      !$acc enter data copyin(theta_m_1)   ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(state, 'theta_m', theta_m_2, 2)
-      !$acc enter data copyin(theta_m_2)
-      call mpas_pool_get_array(state, 'rho_zz', rho_zz_1, 1)
-      !$acc enter data copyin(rho_zz_1)
-      call mpas_pool_get_array(state, 'rho_zz', rho_zz_2, 2)
-      !$acc enter data copyin(rho_zz_2)
-      call mpas_pool_get_array(state, 'scalars', scalars_1, 1)
-      !$acc enter data copyin(scalars_1)
-      call mpas_pool_get_array(state, 'scalars', scalars_2, 2)
-      !$acc enter data copyin(scalars_2)
-
-      call mpas_pool_get_array(tend, 'u', tend_ru)
-      !$acc enter data copyin(tend_ru)
-      call mpas_pool_get_array(tend, 'rho_zz', tend_rho)
-      !$acc enter data copyin(tend_rho)
-      call mpas_pool_get_array(tend, 'theta_m', tend_rt)
-      !$acc enter data copyin(tend_rt)
-      call mpas_pool_get_array(tend, 'w', tend_rw)
-      !$acc enter data copyin(tend_rw)
-      call mpas_pool_get_array(tend, 'rt_diabatic_tend', rt_diabatic_tend)
-      !$acc enter data copyin(rt_diabatic_tend)
-      call mpas_pool_get_array(tend, 'u_euler', tend_u_euler)
-      !$acc enter data copyin(tend_u_euler)
-      call mpas_pool_get_array(tend, 'theta_euler', tend_theta_euler)
-      !$acc enter data copyin(tend_theta_euler)
-      call mpas_pool_get_array(tend, 'w_euler', tend_w_euler)
-      !$acc enter data copyin(tend_w_euler)
-      call mpas_pool_get_array(tend, 'w_pgf', tend_w_pgf)
-      !$acc enter data copyin(tend_w_pgf)
-      call mpas_pool_get_array(tend, 'w_buoy', tend_w_buoy)
-      !$acc enter data copyin(tend_w_buoy)
-      call mpas_pool_get_array(tend, 'scalars_tend', scalar_tend_save)
-      !$acc enter data copyin(scalar_tend_save)
-
-
-      if(config_apply_lbcs) then
-         call mpas_pool_get_array(lbc, 'lbc_u', lbc_u, 2)
-         !$acc enter data copyin(lbc_u)
-         call mpas_pool_get_array(lbc, 'lbc_w', lbc_w, 2)
-         !$acc enter data copyin(lbc_w)
-         call mpas_pool_get_array(lbc, 'lbc_ru', lbc_ru, 2)
-         !$acc enter data copyin(lbc_ru)
-         call mpas_pool_get_array(lbc, 'lbc_rho_edge', lbc_rho_edge, 2)
-         !$acc enter data copyin(lbc_rho_edge)
-         call mpas_pool_get_array(lbc, 'lbc_theta', lbc_theta, 2)
-         !$acc enter data copyin(lbc_theta)
-         call mpas_pool_get_array(lbc, 'lbc_rtheta_m', lbc_rtheta_m, 2)
-         !$acc enter data copyin(lbc_rtheta_m)
-         call mpas_pool_get_array(lbc, 'lbc_rho_zz', lbc_rho_zz, 2)
-         !$acc enter data copyin(lbc_rho_zz)
-         call mpas_pool_get_array(lbc, 'lbc_rho', lbc_rho, 2)
-         !$acc enter data copyin(lbc_rho)
-         call mpas_pool_get_array(lbc, 'lbc_scalars', lbc_scalars, 2)
-         !$acc enter data copyin(lbc_scalars)
-
-         call mpas_pool_get_array(lbc, 'lbc_u', lbc_tend_u, 1)
-         !$acc enter data copyin(lbc_tend_u)
-         call mpas_pool_get_array(lbc, 'lbc_ru', lbc_tend_ru, 1)
-         !$acc enter data copyin(lbc_tend_ru)
-         call mpas_pool_get_array(lbc, 'lbc_rho_edge', lbc_tend_rho_edge, 1)
-         !$acc enter data copyin(lbc_tend_rho_edge)
-         call mpas_pool_get_array(lbc, 'lbc_w', lbc_tend_w, 1)
-         !$acc enter data copyin(lbc_tend_w)
-         call mpas_pool_get_array(lbc, 'lbc_theta', lbc_tend_theta, 1)
-         !$acc enter data copyin(lbc_tend_theta)
-         call mpas_pool_get_array(lbc, 'lbc_rtheta_m', lbc_tend_rtheta_m, 1)
-         !$acc enter data copyin(lbc_tend_rtheta_m)
-         call mpas_pool_get_array(lbc, 'lbc_rho_zz', lbc_tend_rho_zz, 1)
-         !$acc enter data copyin(lbc_tend_rho_zz)
-         call mpas_pool_get_array(lbc, 'lbc_rho', lbc_tend_rho, 1)
-         !$acc enter data copyin(lbc_tend_rho)
-         call mpas_pool_get_array(lbc, 'lbc_scalars', lbc_tend_scalars, 1)
-         !$acc enter data copyin(lbc_tend_scalars)
+      ! Resident fields: copied to the device once, on the first dycore call, unless
+      ! mpas_atm_dynamics_state_to_device already did.
+      if (.not. dyn_state_on_device) then
+         call dyn_state_acc(domain, ACC_ENTER_COPYIN)
+         dyn_state_on_device = .true.
       end if
 
-      call mpas_pool_get_array(tend_physics, 'rthdynten', rthdynten)
-      !$acc enter data copyin(rthdynten)
+      ! Work arrays: copied in on every call, deleted in mpas_atm_post_dynamics.
+      do i = 1, size(scratch_field)
+         call acc_field(domain, trim(scratch_pool(i)), trim(scratch_field(i)), scratch_tl(i), ACC_ENTER_COPYIN)
+      end do
+      if (config_apply_lbcs_ptr) then
+         do i = 1, size(lbc_field)
+            call acc_field(domain, trim(lbc_pool(i)), trim(lbc_field(i)), lbc_tl(i), ACC_ENTER_COPYIN)
+         end do
+      end if
 
       MPAS_ACC_TIMER_STOP('atm_srk3 [ACC_data_xfer]')
 #endif
@@ -1191,282 +1051,262 @@ module atm_time_integration
 
       type (domain_type), intent(inout) :: domain
 
-
 #ifdef MPAS_OPENACC
-      type (mpas_pool_type), pointer :: mesh
-      type (mpas_pool_type), pointer :: state
-      type (mpas_pool_type), pointer :: diag
-      type (mpas_pool_type), pointer :: tend
-      type (mpas_pool_type), pointer :: tend_physics
-      type (mpas_pool_type), pointer :: lbc
-
       logical, pointer :: config_apply_lbcs_ptr
-      logical :: config_apply_lbcs
-
-      real (kind=RKIND), dimension(:,:), pointer :: ru, ru_p
-      real (kind=RKIND), dimension(:,:), pointer :: ru_save
-      real (kind=RKIND), dimension(:,:), pointer :: rw, rw_p
-      real (kind=RKIND), dimension(:,:), pointer :: rw_save
-      real (kind=RKIND), dimension(:,:), pointer :: rtheta_p
-      real (kind=RKIND), dimension(:,:), pointer :: exner, exner_base
-      real (kind=RKIND), dimension(:,:), pointer :: rtheta_base, rho_base
-      real (kind=RKIND), dimension(:,:), pointer :: rtheta_p_save
-      real (kind=RKIND), dimension(:,:), pointer :: rho_p, rho_pp, rho, theta, theta_base
-      real (kind=RKIND), dimension(:,:), pointer :: rho_p_save
-      real (kind=RKIND), dimension(:,:), pointer :: rho_zz_old_split
-      real (kind=RKIND), dimension(:,:), pointer :: cqw, rtheta_pp_old, rtheta_pp
-      real (kind=RKIND), dimension(:,:), pointer :: cqu, pressure_base, pressure_p, pressure, v
-      real (kind=RKIND), dimension(:,:), pointer :: kdiff, pv_edge, pv_vertex, pv_cell, rho_edge, h_divergence, ke
-      real (kind=RKIND), dimension(:,:), pointer :: cofwr, cofwz, coftz, cofwt, a_tri, alpha_tri, gamma_tri
-      real (kind=RKIND), dimension(:), pointer :: cofrz
-      real (kind=RKIND), dimension(:,:), pointer :: gradPVn, gradPVt
-
-      real (kind=RKIND), dimension(:,:), pointer :: u_1, u_2
-      real (kind=RKIND), dimension(:,:), pointer :: w_1, w_2
-      real (kind=RKIND), dimension(:,:), pointer :: theta_m_1, theta_m_2
-      real (kind=RKIND), dimension(:,:), pointer :: rho_zz_1, rho_zz_2
-      real (kind=RKIND), dimension(:,:,:), pointer :: scalars_1, scalars_2
-      real (kind=RKIND), dimension(:,:), pointer :: ruAvg, wwAvg, ruAvg_split, wwAvg_split
-
-      integer, pointer :: nCells_ptr
-      integer :: nCells
-      real (kind=RKIND), dimension(:,:), pointer :: uReconstructZonal, uReconstructMeridional, uReconstructX, uReconstructY, uReconstructZ
-
-      real (kind=RKIND), dimension(:,:), pointer :: tend_ru, tend_rt, tend_rho, tend_rw, rt_diabatic_tend
-      real (kind=RKIND), dimension(:,:), pointer :: tend_u_euler, tend_w_euler, tend_theta_euler
-      real(kind=RKIND), dimension(:,:), pointer :: tend_w_pgf, tend_w_buoy
-      real(kind=RKIND), dimension(:,:,:), pointer :: scalar_tend_save
-
-      real (kind=RKIND), dimension(:,:), pointer :: rthdynten, divergence, vorticity
-
-      real (kind=RKIND), dimension(:,:), pointer :: lbc_u, lbc_w, lbc_ru, lbc_rho_edge, lbc_rho, lbc_rtheta_m, lbc_rho_zz, lbc_theta
-      real (kind=RKIND), dimension(:,:), pointer :: lbc_tend_u, lbc_tend_w, lbc_tend_ru, lbc_tend_rho_edge, lbc_tend_rho
-      real (kind=RKIND), dimension(:,:), pointer :: lbc_tend_rtheta_m, lbc_tend_rho_zz, lbc_tend_theta
-
-      real (kind=RKIND), dimension(:,:,:), pointer :: lbc_scalars, lbc_tend_scalars
-
-      nullify(mesh)
-      nullify(state)
-      nullify(diag)
-      nullify(tend)
-      nullify(tend_physics)
-      nullify(lbc)
-      call mpas_pool_get_subpool(domain % blocklist % structs, 'mesh', mesh)
-      call mpas_pool_get_subpool(domain % blocklist % structs, 'state', state)
-      call mpas_pool_get_subpool(domain % blocklist % structs, 'diag', diag)
-      call mpas_pool_get_subpool(domain % blocklist % structs, 'tend', tend)
-      call mpas_pool_get_subpool(domain % blocklist % structs, 'tend_physics', tend_physics)
-      call mpas_pool_get_subpool(domain % blocklist % structs, 'lbc', lbc)
+      integer :: i
 
       call mpas_pool_get_config(domain % blocklist % configs, 'config_apply_lbcs', config_apply_lbcs_ptr)
-      config_apply_lbcs = config_apply_lbcs_ptr
 
       MPAS_ACC_TIMER_START('atm_srk3 [ACC_data_xfer]')
-      call mpas_pool_get_array(diag, 'ru', ru)
-      !$acc exit data copyout(ru) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'ru_p', ru_p)
-      !$acc exit data copyout(ru_p)
-      call mpas_pool_get_array(diag, 'ru_save', ru_save)
-      !$acc exit data delete(ru_save)
-      call mpas_pool_get_array(diag, 'rw', rw)
-      !$acc exit data copyout(rw) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'rw_p', rw_p)
-      !$acc exit data copyout(rw_p)
-      call mpas_pool_get_array(diag, 'rw_save', rw_save)
-      !$acc exit data delete(rw_save)
-      call mpas_pool_get_array(diag, 'rtheta_p', rtheta_p)
-      !$acc exit data copyout(rtheta_p) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'rtheta_p_save', rtheta_p_save)
-      !$acc exit data delete(rtheta_p_save)
-      call mpas_pool_get_array(diag, 'exner', exner)
-      !$acc exit data copyout(exner) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'exner_base', exner_base)
-      !$acc exit data copyout(exner_base) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'rtheta_base', rtheta_base)
-      !$acc exit data copyout(rtheta_base) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'rho_base', rho_base)
-      !$acc exit data copyout(rho_base)
-      call mpas_pool_get_array(diag, 'rho', rho)
-      !$acc exit data copyout(rho)
-      call mpas_pool_get_array(diag, 'theta', theta)
-      !$acc exit data copyout(theta)
-      call mpas_pool_get_array(diag, 'theta_base', theta_base)
-      !$acc exit data copyout(theta_base)
-      call mpas_pool_get_array(diag, 'rho_p', rho_p)
-      !$acc exit data copyout(rho_p) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'rho_p_save', rho_p_save)
-      !$acc exit data delete(rho_p_save)
-      call mpas_pool_get_array(diag, 'rho_pp', rho_pp)
-      !$acc exit data copyout(rho_pp)
-      call mpas_pool_get_array(diag, 'rho_zz_old_split', rho_zz_old_split)
-      !$acc exit data delete(rho_zz_old_split)
-      call mpas_pool_get_array(diag, 'cqw', cqw)
-      !$acc exit data delete(cqw)
-      call mpas_pool_get_array(diag, 'cqu', cqu)
-      !$acc exit data copyout(cqu)
-      call mpas_pool_get_array(diag, 'pressure_p', pressure_p)
-      !$acc exit data copyout(pressure_p) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'pressure_base', pressure_base)
-      !$acc exit data copyout(pressure_base) ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(diag, 'pressure', pressure)
-      !$acc exit data copyout(pressure)
-      call mpas_pool_get_array(diag, 'v', v)
-      !$acc exit data copyout(v) ! use values from atm_compute_solve_diagnostics
-      call mpas_pool_get_array(diag, 'rtheta_pp', rtheta_pp)
-      !$acc exit data copyout(rtheta_pp)
-      call mpas_pool_get_array(diag, 'rtheta_pp_old', rtheta_pp_old)
-      !$acc exit data copyout(rtheta_pp_old)
-      call mpas_pool_get_array(diag, 'kdiff', kdiff)
-      !$acc exit data copyout(kdiff)
-      call mpas_pool_get_array(diag, 'pv_edge', pv_edge)
-      !$acc exit data copyout(pv_edge) ! use values from atm_compute_solve_diagnostics
-      call mpas_pool_get_array(diag, 'pv_vertex', pv_vertex)
-      !$acc exit data copyout(pv_vertex)
-      call mpas_pool_get_array(diag, 'pv_cell', pv_cell)
-      !$acc exit data delete(pv_cell)
-      call mpas_pool_get_array(diag, 'rho_edge', rho_edge)
-      !$acc exit data copyout(rho_edge) ! use values from atm_compute_solve_diagnostics
-      call mpas_pool_get_array(diag, 'h_divergence', h_divergence)
-      !$acc exit data copyout(h_divergence)
-      call mpas_pool_get_array(diag, 'ke', ke)
-      !$acc exit data copyout(ke) ! use values from atm_compute_solve_diagnostics
-      call mpas_pool_get_array(diag, 'gradPVn', gradPVn)
-      !$acc exit data delete(gradPVn)
-      call mpas_pool_get_array(diag, 'gradPVt', gradPVt)
-      !$acc exit data delete(gradPVt)
 
-      call mpas_pool_get_array(diag, 'alpha_tri', alpha_tri)
-      !$acc exit data delete(alpha_tri)
-      call mpas_pool_get_array(diag, 'gamma_tri', gamma_tri)
-      !$acc exit data delete(gamma_tri)
-      call mpas_pool_get_array(diag, 'a_tri', a_tri)
-      !$acc exit data delete(a_tri)
-      call mpas_pool_get_array(diag, 'cofwr', cofwr)
-      !$acc exit data delete(cofwr)
-      call mpas_pool_get_array(diag, 'cofwz', cofwz)
-      !$acc exit data delete(cofwz)
-      call mpas_pool_get_array(diag, 'coftz', coftz)
-      !$acc exit data delete(coftz)
-      call mpas_pool_get_array(diag, 'cofwt', cofwt)
-      !$acc exit data delete(cofwt)
-      call mpas_pool_get_array(diag, 'cofrz', cofrz)
-      !$acc exit data delete(cofrz)
-      call mpas_pool_get_array(diag, 'vorticity', vorticity)
-      !$acc exit data copyout(vorticity)
-      call mpas_pool_get_array(diag, 'divergence', divergence)
-      !$acc exit data copyout(divergence)
-      call mpas_pool_get_array(diag, 'ruAvg', ruAvg)
-      !$acc exit data copyout(ruAvg)
-      call mpas_pool_get_array(diag, 'ruAvg_split', ruAvg_split)
-      !$acc exit data copyout(ruAvg_split)
-      call mpas_pool_get_array(diag, 'wwAvg', wwAvg)
-      !$acc exit data copyout(wwAvg)
-      call mpas_pool_get_array(diag, 'wwAvg_split', wwAvg_split)
-      !$acc exit data copyout(wwAvg_split)
-
-      call mpas_pool_get_dimension(mesh, 'nCellsSolve', nCells_ptr)
-      nCells = nCells_ptr
-      call mpas_pool_get_array(diag, 'uReconstructX', uReconstructX)
-      !$acc exit data copyout(uReconstructX)
-      call mpas_pool_get_array(diag, 'uReconstructY', uReconstructY)
-      !$acc exit data copyout(uReconstructY)
-      call mpas_pool_get_array(diag, 'uReconstructZ', uReconstructZ)
-      !$acc exit data copyout(uReconstructZ)
-      call mpas_pool_get_array(diag, 'uReconstructZonal', uReconstructZonal)
-      !$acc exit data copyout(uReconstructZonal)
-      call mpas_pool_get_array(diag, 'uReconstructMeridional', uReconstructMeridional)
-      !$acc exit data copyout(uReconstructMeridional)
-
-      call mpas_pool_get_array(state, 'u', u_1, 1)
-      !$acc exit data copyout(u_1)
-      call mpas_pool_get_array(state, 'u', u_2, 2)
-      !$acc exit data copyout(u_2)
-      call mpas_pool_get_array(state, 'w', w_1, 1)
-      !$acc exit data copyout(w_1)
-      call mpas_pool_get_array(state, 'w', w_2, 2)
-      !$acc exit data copyout(w_2)
-      call mpas_pool_get_array(state, 'theta_m', theta_m_1, 1)
-      !$acc exit data copyout(theta_m_1)   ! use values from atm_init_coupled_diagnostics
-      call mpas_pool_get_array(state, 'theta_m', theta_m_2, 2)
-      !$acc exit data copyout(theta_m_2)   ! Delete gives incorrect results
-      call mpas_pool_get_array(state, 'rho_zz', rho_zz_1, 1)
-      !$acc exit data copyout(rho_zz_1)
-      call mpas_pool_get_array(state, 'rho_zz', rho_zz_2, 2)
-      !$acc exit data copyout(rho_zz_2)
-      call mpas_pool_get_array(state, 'scalars', scalars_1, 1)
-      !$acc exit data copyout(scalars_1)
-      call mpas_pool_get_array(state, 'scalars', scalars_2, 2)
-      !$acc exit data copyout(scalars_2)   ! Delete gives incorrect results
-
-
-      call mpas_pool_get_array(tend, 'u', tend_ru)
-      !$acc exit data copyout(tend_ru)
-      call mpas_pool_get_array(tend, 'rho_zz', tend_rho)
-      !$acc exit data copyout(tend_rho)
-      call mpas_pool_get_array(tend, 'theta_m', tend_rt)
-      !$acc exit data copyout(tend_rt)
-      call mpas_pool_get_array(tend, 'w', tend_rw)
-      !$acc exit data copyout(tend_rw)
-      call mpas_pool_get_array(tend, 'rt_diabatic_tend', rt_diabatic_tend)
-      !$acc exit data copyout(rt_diabatic_tend)
-      call mpas_pool_get_array(tend, 'u_euler', tend_u_euler)
-      !$acc exit data copyout(tend_u_euler)
-      call mpas_pool_get_array(tend, 'theta_euler', tend_theta_euler)
-      !$acc exit data copyout(tend_theta_euler)
-      call mpas_pool_get_array(tend, 'w_euler', tend_w_euler)
-      !$acc exit data copyout(tend_w_euler)
-      call mpas_pool_get_array(tend, 'w_pgf', tend_w_pgf)
-      !$acc exit data copyout(tend_w_pgf)
-      call mpas_pool_get_array(tend, 'w_buoy', tend_w_buoy)
-      !$acc exit data copyout(tend_w_buoy)
-      call mpas_pool_get_array(tend, 'scalars_tend', scalar_tend_save)
-      !$acc exit data copyout(scalar_tend_save)
-
-      if(config_apply_lbcs) then
-         call mpas_pool_get_array(lbc, 'lbc_u', lbc_u, 2)
-         !$acc exit data delete(lbc_u)
-         call mpas_pool_get_array(lbc, 'lbc_w', lbc_w, 2)
-         !$acc exit data delete(lbc_w)
-         call mpas_pool_get_array(lbc, 'lbc_ru', lbc_ru, 2)
-         !$acc exit data delete(lbc_ru)
-         call mpas_pool_get_array(lbc, 'lbc_rho_edge', lbc_rho_edge, 2)
-         !$acc exit data delete(lbc_rho_edge)
-         call mpas_pool_get_array(lbc, 'lbc_theta', lbc_theta, 2)
-         !$acc exit data delete(lbc_theta)
-         call mpas_pool_get_array(lbc, 'lbc_rtheta_m', lbc_rtheta_m, 2)
-         !$acc exit data delete(lbc_rtheta_m)
-         call mpas_pool_get_array(lbc, 'lbc_rho_zz', lbc_rho_zz, 2)
-         !$acc exit data delete(lbc_rho_zz)
-         call mpas_pool_get_array(lbc, 'lbc_rho', lbc_rho, 2)
-         !$acc exit data delete(lbc_rho)
-         call mpas_pool_get_array(lbc, 'lbc_scalars', lbc_scalars, 2)
-         !$acc exit data delete(lbc_scalars)
-         call mpas_pool_get_array(lbc, 'lbc_u', lbc_tend_u, 1)
-         !$acc exit data delete(lbc_tend_u)
-         call mpas_pool_get_array(lbc, 'lbc_ru', lbc_tend_ru, 1)
-         !$acc exit data delete(lbc_tend_ru)
-         call mpas_pool_get_array(lbc, 'lbc_rho_edge', lbc_tend_rho_edge, 1)
-         !$acc exit data delete(lbc_tend_rho_edge)
-         call mpas_pool_get_array(lbc, 'lbc_w', lbc_tend_w, 1)
-         !$acc exit data delete(lbc_tend_w)
-         call mpas_pool_get_array(lbc, 'lbc_theta', lbc_tend_theta, 1)
-         !$acc exit data delete(lbc_tend_theta)
-         call mpas_pool_get_array(lbc, 'lbc_rtheta_m', lbc_tend_rtheta_m, 1)
-         !$acc exit data delete(lbc_tend_rtheta_m)
-         call mpas_pool_get_array(lbc, 'lbc_rho_zz', lbc_tend_rho_zz, 1)
-         !$acc exit data delete(lbc_tend_rho_zz)
-         call mpas_pool_get_array(lbc, 'lbc_rho', lbc_tend_rho, 1)
-         !$acc exit data delete(lbc_tend_rho)
-         call mpas_pool_get_array(lbc, 'lbc_scalars', lbc_tend_scalars, 1)
-         !$acc exit data delete(lbc_tend_scalars)
+      ! The resident fields stay on the device; only the work arrays are deleted.
+      do i = 1, size(scratch_field)
+         call acc_field(domain, trim(scratch_pool(i)), trim(scratch_field(i)), scratch_tl(i), ACC_EXIT_DELETE)
+      end do
+      if (config_apply_lbcs_ptr) then
+         do i = 1, size(lbc_field)
+            call acc_field(domain, trim(lbc_pool(i)), trim(lbc_field(i)), lbc_tl(i), ACC_EXIT_DELETE)
+         end do
       end if
 
-      call mpas_pool_get_array(tend_physics, 'rthdynten', rthdynten)
-      !$acc exit data copyout(rthdynten)
       MPAS_ACC_TIMER_STOP('atm_srk3 [ACC_data_xfer]')
 #endif
 
    end subroutine mpas_atm_post_dynamics
+
+
+   !-----------------------------------------------------------------------
+   !  routine mpas_atm_dynamics_update_field
+   !
+   !> \brief Update the host or the device copy of one device-resident field
+   !> \details Host code that reads (to_host = .true.) or writes (.false.) a
+   !>  dynamics field between dycore calls. A no-op before the first dycore
+   !>  call, after mpas_atm_dynamics_finalize, for fields not on the device,
+   !>  and in builds without OpenACC.
+   !-----------------------------------------------------------------------
+   subroutine mpas_atm_dynamics_update_field(domain, pool_name, field_name, to_host, time_level)
+
+      implicit none
+
+      type (domain_type), intent(in) :: domain
+      character(len=*), intent(in) :: pool_name
+      character(len=*), intent(in) :: field_name
+      logical, intent(in) :: to_host
+      integer, intent(in), optional :: time_level
+
+#ifdef MPAS_OPENACC
+      integer :: tl
+
+      if (.not. dyn_state_on_device) return
+
+      tl = 1
+      if (present(time_level)) tl = time_level
+
+      if (to_host) then
+         call acc_field(domain, pool_name, field_name, tl, ACC_UPDATE_SELF)
+      else
+         call acc_field(domain, pool_name, field_name, tl, ACC_UPDATE_DEVICE)
+      end if
+#endif
+
+   end subroutine mpas_atm_dynamics_update_field
+
+
+   !-----------------------------------------------------------------------
+   !  routine mpas_atm_dynamics_state_update_host
+   !
+   !> \brief Update the host copies of all device-resident fields
+   !> \details Before host code reads the whole state (restart writes, the
+   !>  final variable dump). A no-op when the fields are not on the device.
+   !-----------------------------------------------------------------------
+   subroutine mpas_atm_dynamics_state_update_host(domain)
+
+      implicit none
+
+      type (domain_type), intent(in) :: domain
+
+#ifdef MPAS_OPENACC
+      if (dyn_state_on_device) call dyn_state_acc(domain, ACC_UPDATE_SELF)
+#endif
+
+   end subroutine mpas_atm_dynamics_state_update_host
+
+
+   !-----------------------------------------------------------------------
+   !  routine mpas_atm_dynamics_state_to_device
+   !
+   !> \brief Copy the resident dynamics fields to the device now
+   !> \details For a host model whose own code works on the device-resident
+   !>  fields before the first dycore call (CAM-SIMA's dynamics-to-physics
+   !>  coupling): call it once the initial state is complete on the host.
+   !>  A no-op if the fields are on the device already, and in builds
+   !>  without OpenACC.
+   !-----------------------------------------------------------------------
+   subroutine mpas_atm_dynamics_state_to_device(domain)
+
+      implicit none
+
+      type (domain_type), intent(in) :: domain
+
+#ifdef MPAS_OPENACC
+      if (.not. dyn_state_on_device) then
+         call dyn_state_acc(domain, ACC_ENTER_COPYIN)
+         dyn_state_on_device = .true.
+      end if
+#endif
+
+   end subroutine mpas_atm_dynamics_state_to_device
+
+
+   !-----------------------------------------------------------------------
+   !  routine mpas_atm_dynamics_state_off_device
+   !
+   !> \brief Delete the device copies of the resident dynamics fields
+   !> \details Without updating the host copies (see
+   !>  mpas_atm_dynamics_state_update_host). For a host model that
+   !>  deallocates any of the fields before mpas_atm_dynamics_finalize.
+   !>  A no-op when the fields are not on the device.
+   !-----------------------------------------------------------------------
+   subroutine mpas_atm_dynamics_state_off_device(domain)
+
+      implicit none
+
+      type (domain_type), intent(in) :: domain
+
+#ifdef MPAS_OPENACC
+      if (dyn_state_on_device) then
+         call dyn_state_acc(domain, ACC_EXIT_DELETE)
+         dyn_state_on_device = .false.
+      end if
+#endif
+
+   end subroutine mpas_atm_dynamics_state_off_device
+
+
+   !-----------------------------------------------------------------------
+   !  function mpas_atm_dynamics_state_on_device
+   !
+   !> \brief Whether the resident dynamics fields are on the device
+   !-----------------------------------------------------------------------
+   logical function mpas_atm_dynamics_state_on_device()
+
+      implicit none
+
+#ifdef MPAS_OPENACC
+      mpas_atm_dynamics_state_on_device = dyn_state_on_device
+#else
+      mpas_atm_dynamics_state_on_device = .false.
+#endif
+
+   end function mpas_atm_dynamics_state_on_device
+
+
+#ifdef MPAS_OPENACC
+   !-----------------------------------------------------------------------
+   !  routine dyn_state_acc
+   !
+   !> \brief Apply one OpenACC data action to every resident field
+   !-----------------------------------------------------------------------
+   subroutine dyn_state_acc(domain, action)
+
+      implicit none
+
+      type (domain_type), intent(in) :: domain
+      integer, intent(in) :: action
+
+      integer :: i
+
+      do i = 1, size(resident_field)
+         call acc_field(domain, trim(resident_pool(i)), trim(resident_field(i)), resident_tl(i), action)
+      end do
+#ifdef MPAS_CAM_DYCORE
+      do i = 1, size(cam_resident_field)
+         call acc_field(domain, trim(cam_resident_pool(i)), trim(cam_resident_field(i)), 1, action)
+      end do
+#endif
+
+   end subroutine dyn_state_acc
+
+
+   !-----------------------------------------------------------------------
+   !  routine acc_field
+   !
+   !> \brief Apply one OpenACC data action to one real pool field
+   !> \details The array is looked up by pool, field name and time level,
+   !>  as mpas_atm_pre_dynamics did with explicit pointers.
+   !-----------------------------------------------------------------------
+   subroutine acc_field(domain, pool_name, field_name, time_level, action)
+
+      use mpas_log, only : mpas_log_write
+      use mpas_derived_types, only : mpas_pool_field_info_type, MPAS_LOG_CRIT
+
+      implicit none
+
+      type (domain_type), intent(in) :: domain
+      character(len=*), intent(in) :: pool_name
+      character(len=*), intent(in) :: field_name
+      integer, intent(in) :: time_level
+      integer, intent(in) :: action
+
+      type (mpas_pool_type), pointer :: pool
+      type (mpas_pool_field_info_type) :: info
+      real (kind=RKIND), dimension(:), pointer :: r1
+      real (kind=RKIND), dimension(:,:), pointer :: r2
+      real (kind=RKIND), dimension(:,:,:), pointer :: r3
+
+      nullify(pool, r1, r2, r3)
+      call mpas_pool_get_subpool(domain % blocklist % structs, pool_name, pool)
+      call mpas_pool_get_field_info(pool, field_name, info)
+
+      ! A field this build's Registry does not define (e.g. 'kdiff'): nothing to
+      ! do, as with the null pointer mpas_pool_get_array returned in the
+      ! original per-field directives.
+      if (info % nDims == -1) return
+
+      select case (info % nDims)
+      case (1)
+         call mpas_pool_get_array(pool, field_name, r1, time_level)
+         select case (action)
+         case (ACC_ENTER_COPYIN)
+            !$acc enter data copyin(r1)
+         case (ACC_UPDATE_SELF)
+            !$acc update self(r1) if_present
+         case (ACC_UPDATE_DEVICE)
+            !$acc update device(r1) if_present
+         case (ACC_EXIT_DELETE)
+            !$acc exit data delete(r1)
+         end select
+      case (2)
+         call mpas_pool_get_array(pool, field_name, r2, time_level)
+         select case (action)
+         case (ACC_ENTER_COPYIN)
+            !$acc enter data copyin(r2)
+         case (ACC_UPDATE_SELF)
+            !$acc update self(r2) if_present
+         case (ACC_UPDATE_DEVICE)
+            !$acc update device(r2) if_present
+         case (ACC_EXIT_DELETE)
+            !$acc exit data delete(r2)
+         end select
+      case (3)
+         call mpas_pool_get_array(pool, field_name, r3, time_level)
+         select case (action)
+         case (ACC_ENTER_COPYIN)
+            !$acc enter data copyin(r3)
+         case (ACC_UPDATE_SELF)
+            !$acc update self(r3) if_present
+         case (ACC_UPDATE_DEVICE)
+            !$acc update device(r3) if_present
+         case (ACC_EXIT_DELETE)
+            !$acc exit data delete(r3)
+         end select
+      case default
+         call mpas_log_write("acc_field: no real 1-3 d field '"//trim(field_name)//"' in pool '"// &
+                             trim(pool_name)//"'", messageType=MPAS_LOG_CRIT)
+      end select
+
+   end subroutine acc_field
+#endif
 
 
    !----------------------------------------------------------------------------
@@ -1781,6 +1621,12 @@ module atm_time_integration
 
       call mpas_pool_get_array(mesh, 'deformation_coef_s', deformation_coef_s)
       !$acc exit data delete(deformation_coef_s)
+
+      ! Device-resident dynamics fields (see mpas_atm_pre_dynamics).
+      if (dyn_state_on_device) then
+         call dyn_state_acc(domain, ACC_EXIT_DELETE)
+         dyn_state_on_device = .false.
+      end if
 #endif
 
    end subroutine mpas_atm_dynamics_finalize
@@ -2160,7 +2006,21 @@ module atm_time_integration
 #endif
 #endif
 
+#if defined(MPAS_CAM_DYCORE) && defined(MPAS_OPENACC)
+      ! CAM-SIMA: the physics tendencies are device-resident (cam_resident_field), written
+      ! there by its physics-dynamics coupling. Only the garbage entries zeroed on the host
+      ! above are set on the device too.
+      !$acc parallel default(present)
+      !$acc loop vector
+      do k = 1, nVertLevels
+         tend_rtheta_physics(k,nCells+1) = 0.0_RKIND
+         tend_rho_physics(k,nCells+1) = 0.0_RKIND
+         tend_ru_physics(k,nEdges+1) = 0.0_RKIND
+      end do
+      !$acc end parallel
+#else
       !$acc enter data copyin(tend_rtheta_physics,tend_rho_physics,tend_ru_physics)
+#endif
 
       !
       ! IAU - Incremental Analysis Update
@@ -2659,7 +2519,9 @@ module atm_time_integration
 
       deallocate(qtot)  !  we are finished with these now
 
+#if !(defined(MPAS_CAM_DYCORE) && defined(MPAS_OPENACC))
       !$acc exit data delete(tend_rtheta_physics,tend_rho_physics,tend_ru_physics)
+#endif
 #ifndef MPAS_CAM_DYCORE
       call mpas_deallocate_scratch_field(tend_rtheta_physicsField)
       call mpas_deallocate_scratch_field(tend_rho_physicsField)
