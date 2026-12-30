@@ -847,10 +847,11 @@ module mpas_halo
                         ! Unpack recv buffer from all neighbors for current field
                         !
                         r1 => group % fields(i) % r1arr
+                        ! One thread per received element: a gang per halo layer
+                        ! would put the whole field on one or two SMs.
                         !$acc parallel default(present) present(r1) if(useGPUAwareMPI)
-                        !$acc loop gang
+                        !$acc loop gang vector collapse(2)
                         do iHalo = 1, nHalos
-                            !$acc loop vector
                             do j = 1, maxNRecvList
                                 if (j <= nRecvLists(iHalo,iEndp)) then
                                     r1(recvListDst(j,iHalo,iEndp)) = &
@@ -868,10 +869,11 @@ module mpas_halo
                         ! Unpack recv buffer from all neighbors for current field
                         !
                         r2 => group % fields(i) % r2arr
+                        ! A gang per received cell (as in the pack kernel): a gang
+                        ! per halo layer would put the whole field on one or two SMs.
                         !$acc parallel default(present) present(r2) if(useGPUAwareMPI)
-                        !$acc loop gang
+                        !$acc loop gang collapse(2)
                         do iHalo = 1, nHalos
-                            !$acc loop worker
                             do j = 1, maxNRecvList
                                 !$acc loop vector
                                 do i1 = 1, dim1
