@@ -4972,6 +4972,11 @@ module atm_time_integration
 
       implicit none
 
+      ! The compute regions run on async queue 1 (in order on one stream), so the host
+      ! does not wait after each kernel. !$acc wait(1) before each halo exchange
+      ! (GPU-aware MPI and the pack kernels read device data), before host reads
+      ! (DEBUG_TRANSPORT) and before returning.
+
       character(len=*), intent(in) :: field_name
       type (block_type), intent(inout), target :: block
       type (mpas_pool_type), intent(inout) :: state
@@ -5056,7 +5061,7 @@ module atm_time_integration
       !  The transport will maintain this positive definite solution and optionally, shape preservation (monotonicity).
 
 
-      !$acc parallel
+      !$acc parallel async(1)
 
       !$acc loop gang worker
       do iCell=cellSolveStart,cellSolveEnd
@@ -5077,6 +5082,8 @@ module atm_time_integration
 
       !$acc end parallel
 
+      ! Finish the async(1) kernels: the halo exchange (or the host copy) reads this field.
+      !$acc wait(1)
       MPAS_ACC_TIMER_START('atm_advance_scalars_mono [ACC_data_xfer]')
       !$acc update self(scalars_old) if (.not. config_gpu_aware_mpi)
       MPAS_ACC_TIMER_STOP('atm_advance_scalars_mono [ACC_data_xfer]')
@@ -5100,7 +5107,7 @@ module atm_time_integration
             call mpas_log_write('Error: rho_zz_int not supplied to atm_advance_scalars_mono_work( ) when advance_density=.true.', messageType=MPAS_LOG_CRIT)
          end if
 
-         !$acc parallel
+         !$acc parallel async(1)
 
          !  begin with update of density
 
@@ -5144,7 +5151,7 @@ module atm_time_integration
 
       do iScalar = 1, num_scalars
 
-         !$acc parallel
+         !$acc parallel async(1)
 
          !$acc loop gang worker
          do iCell=cellStart,cellEnd
@@ -5168,6 +5175,7 @@ module atm_time_integration
 !$OMP BARRIER
 
 #ifdef DEBUG_TRANSPORT
+         !$acc wait(1)
          !$acc update self(scalar_old)
 
          scmin = scalar_old(1,1)
@@ -5193,7 +5201,7 @@ module atm_time_integration
          call mpas_log_write(' scmin, scmin new in ', realArgs=(/scmin,scmax/))
 #endif
 
-         !$acc parallel
+         !$acc parallel async(1)
 
          !
          !  vertical flux divergence, and min and max bounds for flux limiter
@@ -5272,7 +5280,7 @@ module atm_time_integration
 
 !$OMP BARRIER
 
-         !$acc parallel
+         !$acc parallel async(1)
 
          !
          !  horizontal flux divergence
@@ -5341,7 +5349,7 @@ module atm_time_integration
 
 !$OMP BARRIER
 
-         !$acc parallel
+         !$acc parallel async(1)
 
          !
          !  vertical flux divergence for upwind update, we will put upwind update into scalar_new, and put factor of dt in fluxes
@@ -5415,7 +5423,7 @@ module atm_time_integration
 
 !$OMP BARRIER
 
-         !$acc parallel
+         !$acc parallel async(1)
 
          !$acc loop gang worker
          do iCell=cellSolveStart,cellSolveEnd
@@ -5484,6 +5492,8 @@ module atm_time_integration
          !  communicate only first halo row in these next two exchanges
          !
 
+         ! Finish the async(1) kernels: the halo exchange (or the host copy) reads this field.
+         !$acc wait(1)
          MPAS_ACC_TIMER_START('atm_advance_scalars_mono [ACC_data_xfer]')
          !$acc update self(scale_arr) if (.not. config_gpu_aware_mpi)
          MPAS_ACC_TIMER_STOP('atm_advance_scalars_mono [ACC_data_xfer]')
@@ -5498,7 +5508,7 @@ module atm_time_integration
          !$acc update device(scale_arr) if (.not. config_gpu_aware_mpi)
          MPAS_ACC_TIMER_STOP('atm_advance_scalars_mono [ACC_data_xfer]')
 
-         !$acc parallel
+         !$acc parallel async(1)
 
          !$acc loop gang worker
          do iEdge=edgeStart,edgeEnd
@@ -5555,7 +5565,7 @@ module atm_time_integration
 
 !$OMP BARRIER
 
-         !$acc parallel
+         !$acc parallel async(1)
  
          !$acc loop gang worker
          do iCell=cellSolveStart,cellSolveEnd
@@ -5575,7 +5585,7 @@ module atm_time_integration
          !
          !  do the scalar update now that we have the fluxes
          !
-         !$acc parallel
+         !$acc parallel async(1)
          !$acc loop gang worker
          do iCell=cellSolveStart,cellSolveEnd
 
@@ -5605,6 +5615,7 @@ module atm_time_integration
          !$acc end parallel
 
 #ifdef DEBUG_TRANSPORT
+         !$acc wait(1)
          !$acc update self(scalar_new)
          !$acc update self(s_max)
          !$acc update self(s_min)
@@ -5631,7 +5642,7 @@ module atm_time_integration
          ! hence the enforcement of PD in the copy back to the model state.
 !$OMP BARRIER
 
-         !$acc parallel
+         !$acc parallel async(1)
 
          !$acc loop gang worker
          do iCell=cellStart,cellEnd
@@ -5647,6 +5658,8 @@ module atm_time_integration
 
       end do !  loop over scalars
 
+      ! Finish the async(1) kernels before scale_arr goes and the caller reads scalars_new.
+      !$acc wait(1)
       !$acc exit data delete(scale_arr)
 
    end subroutine atm_advance_scalars_mono_work
